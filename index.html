@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>암훼리카노 비서실</title>
+<meta name="description" content="승우 님의 일정·할 일·LCS·배송 현황을 한 장에 모은 개인 대시보드.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#F7F5FF">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="비서실">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<link rel="stylesheet" href="./styles.css?v=5">
+</head>
+<body>
+
+<!-- 잠금 화면 — data.enc.json을 비밀번호로 풀기 전에는 이 화면만 보인다 -->
+<div class="lock" id="lockScreen">
+  <div class="lock-card">
+    <div class="lock-art">
+      <img src="./assets/hero.png" alt="연보라 ㅇ 캐릭터가 책상에 앉아 있는 비서실 일러스트" width="224" height="224">
+    </div>
+    <p class="lock-kicker">PICKLE OFFICE</p>
+    <h1 class="lock-title">암훼리카노 비서실</h1>
+    <p class="lock-sub">비밀번호를 입력하면 오늘 일정과 할 일을 열어요</p>
+    <form class="lock-form" id="lockForm" novalidate>
+      <input class="lock-input" id="lockPass" type="password" name="password"
+             placeholder="비밀번호" autocomplete="current-password" enterkeyhint="go"
+             aria-label="비밀번호" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <label class="lock-remember">
+        <input type="checkbox" id="lockRemember" checked>
+        <span>이 기기에 기억하기</span>
+      </label>
+      <button type="submit" class="lock-open" id="lockSubmit">열기</button>
+      <p class="lock-error" id="lockError" role="alert" hidden></p>
+    </form>
+    <p class="lock-note">🔒 일정·할 일은 AES-256-GCM으로 암호화되어 있어요. 비밀번호는 이 기기 밖으로 나가지 않아요.</p>
+  </div>
+</div>
+
+<div class="app" id="appRoot" hidden>
+
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-mark" src="./assets/icon-192.png" alt="" width="36" height="36">
+      <div class="brand-copy">
+        <p class="brand-sub">PICKLE OFFICE</p>
+        <h1 class="brand-title">암훼리카노 비서실</h1>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="lock-pill" id="lockBtnTop" aria-label="지금 잠그기">
+        <span aria-hidden="true">🔒</span><span>잠금</span>
+      </button>
+      <button type="button" class="icon-btn" id="refreshBtn" aria-label="최신 데이터로 새로고침">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M20 12a8 8 0 1 1-2.34-5.66" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M20 4.5V10h-5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="wrap" id="main">
+
+    <section class="hero" id="hero" aria-label="오늘의 인사">
+      <div class="hero-media">
+        <img src="./assets/hero.png" alt="보라색 도넛 캐릭터가 책상에 앉아 있는 비서실 일러스트" width="960" height="960">
+      </div>
+      <div class="hero-body">
+        <p class="hero-kicker">💜 오늘의 비서실</p>
+        <h2 class="hero-greeting" id="heroGreeting">승우 님, 오늘도 제가 챙겨둘게요</h2>
+        <p class="hero-summary" id="heroSummary"></p>
+        <button type="button" class="hero-updated" id="heroUpdatedBtn" aria-label="최신 데이터로 새로고침">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="heroUpdated">불러오는 중…</span>
+        </button>
+      </div>
+    </section>
+
+    <div class="chips" id="chips" aria-label="바로 가기" hidden></div>
+
+    <div class="toolbar" id="toolbar">
+      <div class="search">
+        <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <input id="searchInput" type="search" inputmode="search" autocomplete="off" placeholder="일정·할 일·앱 이름으로 찾기" aria-label="전체 검색">
+        <button type="button" class="clear-btn" id="clearBtn" aria-label="검색어 지우기" hidden>✕</button>
+      </div>
+      <nav class="tabs" id="tabs" aria-label="분류"></nav>
+    </div>
+
+    <p class="result-note" id="resultNote" hidden></p>
+
+    <div class="sections" id="sections">
+      <div class="skeleton" aria-hidden="true">
+        <div class="sk sk-hero"></div>
+        <div class="sk sk-row"></div>
+        <div class="sk sk-row"></div>
+        <div class="sk sk-row"></div>
+      </div>
+    </div>
+
+    <div class="empty" id="empty" hidden>
+      <p class="empty-emoji">🔍</p>
+      <p class="empty-title">찾는 항목이 없어요</p>
+      <p class="empty-sub">다른 말로 찾아보거나 분류를 바꿔 보세요.</p>
+      <button type="button" class="btn ghost" id="resetFilterBtn">전체 보기</button>
+    </div>
+
+    <div class="banner" id="banner" hidden role="status">
+      <span id="bannerText"></span>
+      <button type="button" class="btn tiny" id="bannerRetry">다시 불러오기</button>
+    </div>
+
+    <footer class="foot">
+      <p class="foot-line" id="footLine">매일 밤 피클이 일정·할 일을 자동으로 최신화해 둬요.</p>
+      <p class="foot-line dim">아이폰에서는 사파리 <b>공유 → 홈 화면에 추가</b>로 앱처럼 쓸 수 있어요.</p>
+      <div class="foot-actions">
+        <button type="button" class="btn ghost tiny" id="clearDoneBtn">완료 표시 지우기</button>
+        <button type="button" class="btn ghost tiny" id="lockBtnFoot">🔒 잠금</button>
+      </div>
+      <p class="foot-sign">💜 암훼리카노가 승우 님 곁에서</p>
+    </footer>
+
+  </main>
+</div>
+
+<noscript>
+  <p style="padding:24px;font-family:sans-serif">이 화면을 보려면 자바스크립트를 켜 주세요.</p>
+</noscript>
+
+<script src="./app.js?v=5"></script>
+</body>
+</html>
