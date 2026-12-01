@@ -24,7 +24,7 @@ def _secret(env_name):
 
 PASSWORD = _secret("PICKLE_OFFICE_PASS")
 # 옛 비밀번호가 남아 있지 않은지 보는 용도(선택) — PICKLE_OFFICE_OLD_PASS 로 넘길 때만 점검
-OLD_PASSWORD = _secret("PICKLE_OFFICE_OLD_PASS")
+OLD_PASSWORD = os.environ.get("PICKLE_OFFICE_OLD_PASS", "")   # 옛 비밀번호는 넘길 때만 점검
 WRONG = "wrong-password-1234"
 
 if not PASSWORD:
@@ -224,7 +224,7 @@ async def main():
             await page.wait_for_timeout(450)
             check("live 지난 일정 펼침",
                   await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden") is False)
-            await page.evaluate("document.querySelector('.section[data-section=\'schedules\'] .archive').scrollIntoView({block:'center'})")
+            await page.evaluate("""() => { const el = document.querySelector('.section[data-section="schedules"] .archive'); if (el) el.scrollIntoView({block:'center'}); }""")
             await page.wait_for_timeout(350)
             await page.screenshot(path=str(SHOTS / "live_archive_390.png"))
             await page.click('.section[data-section="schedules"] .archive-toggle')
