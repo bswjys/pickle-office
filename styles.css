@@ -672,6 +672,56 @@ img { max-width: 100%; display: block; }
 
 .hidden { display: none !important; }
 
+/* ---------- 지난 일정 · 지난·완료 내역 (접어 두는 영역) ---------- */
+.archive { margin-top: 10px; }
+.archive-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  min-height: 46px;
+  background: #FBFAFF;
+  color: var(--ink2);
+  border: 1px dashed var(--point-line);
+  border-radius: 16px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  text-align: left;
+  transition: background .18s ease, border-color .18s ease;
+}
+.archive-toggle:active { background: var(--point-soft); transform: scale(.99); }
+.archive-emoji { font-size: 14px; flex: 0 0 auto; }
+.archive-label { flex: 1 1 auto; min-width: 0; }
+.archive-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink3);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.archive-toggle .chev { flex: 0 0 auto; margin-top: 0; color: #C6C1DA; }
+.archive.open .archive-toggle { background: #fff; border-style: solid; }
+.archive.open .archive-toggle .chev { transform: rotate(180deg); color: var(--point); }
+.archive-body { margin-top: 9px; }
+.archive-list { gap: 8px; }
+
+/* 지난·완료 카드는 한결 차분하게 */
+.item.archived { background: #FDFCFF; box-shadow: none; }
+.item.archived .item-emoji { filter: grayscale(.35); opacity: .9; }
+.item.archived .item-title { font-weight: 600; }
+
+/* 체크해서 '지난·완료'로 들어갈 때는 잠깐 띄우며 접힌다 */
+.item.archiving { animation: itemArchive .19s ease forwards; }
+@keyframes itemArchive {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-4px) scale(.985); }
+}
+
 /* ---------- responsive ---------- */
 @media (min-width: 560px) {
   .app { padding-left: 24px; padding-right: 24px; }

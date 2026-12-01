@@ -5,6 +5,8 @@
   var ENC_URL = './data.enc.json';
   var LS_PASS = 'pickle_office_pass_v1';
   var LS_DONE = 'pickle-office.done.v1';
+  var LS_DONEAT = 'pickle-office.doneat.v1';
+  var LS_ARCHIVE = 'pickle-office.archive.v1';
   var LS_LEGACY_DATA = 'pickle-office.data.v1';
   var DEFAULT_GREETING = '승우 님, 오늘도 제가 챙겨둘게요';
   var REFRESH_MS = 5 * 60 * 1000;
@@ -18,6 +20,9 @@
     tab: 'all',
     query: '',
     done: new Set(),
+    doneAt: {},        /* 체크한 시각 (지난·완료 정렬용) */
+    archiveOpen: new Set(),  /* 펼쳐 둔 지난·완료 영역 */
+    dayKey: '',        /* 오늘 날짜 (KST, YYYY-MM-DD) */
     open: new Set(),
     fetchedAt: 0,
     searching: false,
@@ -61,73 +66,86 @@
     });
   }
 
-  /* ---------- 완료 항목은 아래로 ---------- */
-  /* 끝난 일(tone: "done")이거나 승우 님이 체크한 항목은 섹션 맨 아래로 내린다.
-     미완료끼리·완료끼리는 각각 sortAt 이른 순서를 지킨다. */
+  /* ---------- 오늘 날짜 (한국 시간) ---------- */
+  /* 기기가 어느 시간대에 있든 비서실은 한국 시간(KST) 기준으로 하루를 센다. */
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function todayKey() {
+    try {
+      var parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(new Date());
+      var y = '', m = '', d = '';
+      for (var i = 0; i < parts.length; i++) {
+        if (parts[i].type === 'year') y = parts[i].value;
+        else if (parts[i].type === 'month') m = parts[i].value;
+        else if (parts[i].type === 'day') d = parts[i].value;
+      }
+      if (y && m && d) return y + '-' + m + '-' + d;
+    } catch (e) { /* Intl 미지원 */ }
+    var kst = new Date(Date.now() + 9 * 60 * 60 * 1000);   /* KST 보정 */
+    return kst.getUTCFullYear() + '-' + pad2(kst.getUTCMonth() + 1) + '-' + pad2(kst.getUTCDate());
+  }
+
+  /* ---------- 지난 일·끝난 일은 기본 목록에서 접어 둔다 ---------- */
+  /* 1) sortAt 날짜가 오늘(KST)보다 이전인 항목은 지난 일로 본다 (날짜만 비교).
+     2) tone: "done"이거나 승우 님이 체크한 항목은 끝난 일로 본다.
+     둘 중 하나만 걸려도 섹션 아래 '지난 일정 / 지난·완료 내역'으로 옮겨진다.
+     날짜가 없는 상시 항목(공고 대기·감시 등)은 미완료면 그대로 기본 목록에 남는다. */
+  function itemDayKey(item) {
+    if (!item || typeof item.sortAt !== 'string') return '';
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(item.sortAt);
+    return m ? m[1] + '-' + m[2] + '-' + m[3] : '';
+  }
+  function isPast(item) {
+    var day = itemDayKey(item);
+    if (!day) return false;
+    return day < (state.dayKey || todayKey());
+  }
   function isComplete(item) {
     if (!item) return false;
     return item.tone === 'done' || state.done.has(item.id);
   }
-  function sortForList(list) {
-    var pending = [];
-    var done = [];
-    sortByTime(list).forEach(function (item) {
-      (isComplete(item) ? done : pending).push(item);
-    });
-    return pending.concat(done);
+  function isArchived(item) {
+    return !!item && (isComplete(item) || isPast(item));
   }
 
-  /* 이미 그려진 목록도 같은 규칙으로 다시 세운다 (체크 토글 시 사용). */
-  function compareNodes(a, b) {
-    var da = a.dataset.done === '1' ? 1 : 0;
-    var db = b.dataset.done === '1' ? 1 : 0;
-    if (da !== db) return da - db;
-    var ta = sortAtTime({ sortAt: a.dataset.sortAt });
-    var tb = sortAtTime({ sortAt: b.dataset.sortAt });
-    if (ta !== tb) return ta < tb ? -1 : 1;
-    /* 시간이 같거나 없으면 data.json에 적힌 순서를 지킨다 */
-    var ia = Number(a.dataset.idx);
-    var ib = Number(b.dataset.idx);
-    if (isNaN(ia)) ia = Infinity;
-    if (isNaN(ib)) ib = Infinity;
-    if (ia === ib) return 0;
-    return ia < ib ? -1 : 1;
+  /* 지난·완료 정렬 — 최신이 위, 과거가 밑으로 (내림차순).
+     sortAt이 없으면 체크한 시각, 그것도 없으면 적힌 순서를 지킨다. */
+  function archiveTime(item) {
+    var t = sortAtTime(item);
+    if (isFinite(t)) return t;
+    var doneAt = item && state.doneAt[item.id];
+    return typeof doneAt === 'number' ? doneAt : -Infinity;
   }
-  function reorderList(listEl) {
-    if (!listEl) return;
-    var nodes = Array.prototype.slice.call(listEl.children).filter(function (n) {
-      return n.classList.contains('item');
-    });
-    if (nodes.length < 2) return;
-
-    var before = new Map();
-    nodes.forEach(function (n) {
-      var r = n.getBoundingClientRect();
-      before.set(n, r.height > 0 ? r.top : null);
-    });
-
-    nodes.slice().sort(compareNodes).forEach(function (n) { listEl.appendChild(n); });
-
-    /* 부드럽게 내려가도록 위치 차이만큼 되돌린 뒤 옮긴다 (FLIP) */
-    nodes.forEach(function (n) {
-      var from = before.get(n);
-      if (from == null) return;
-      var dy = from - n.getBoundingClientRect().top;
-      if (!Math.round(dy)) return;
-      n.classList.add('moving');
-      n.style.transition = 'none';
-      n.style.transform = 'translateY(' + dy + 'px)';
-      window.requestAnimationFrame(function () {
-        n.style.transition = 'transform .32s cubic-bezier(.22,.61,.36,1)';
-        n.style.transform = '';
-        window.setTimeout(function () {
-          n.style.transition = '';
-          n.style.transform = '';
-          n.classList.remove('moving');
-        }, 360);
-      });
+  function sortArchive(entries) {
+    return entries.slice().sort(function (a, b) {
+      var ta = archiveTime(a.item);
+      var tb = archiveTime(b.item);
+      if (ta !== tb) return ta > tb ? -1 : 1;
+      return a.idx - b.idx;
     });
   }
+
+  /* 섹션 항목을 [기본 목록]과 [지난·완료]로 나눈다 */
+  function splitItems(section) {
+    var active = [];
+    var past = [];
+    (section.items || []).forEach(function (item, i) {
+      (isArchived(item) ? past : active).push({ item: item, idx: i });
+    });
+    return { active: active, past: past };
+  }
+
+  function loadDoneAt() {
+    var saved = readJSON(LS_DONEAT, {});
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  }
+  function saveDoneAt() { writeJSON(LS_DONEAT, state.doneAt); }
+  function loadArchiveOpen() {
+    var saved = readJSON(LS_ARCHIVE, []);
+    return new Set(Array.isArray(saved) ? saved : []);
+  }
+  function saveArchiveOpen() { writeJSON(LS_ARCHIVE, Array.from(state.archiveOpen)); }
 
   function esc(value) {
     return String(value == null ? '' : value)
@@ -295,6 +313,9 @@
     state.locked = false;
     state.fetchedAt = Date.now();
     state.done = loadDone();
+    state.doneAt = loadDoneAt();
+    state.archiveOpen = loadArchiveOpen();
+    state.dayKey = todayKey();   /* 자정이 지나면 어제 일정부터 지난 일정으로 접힌다 */
     if (remember === true) savePass(password);
     else if (remember === false) forgetPass();
     if (lockEl) lockEl.hidden = true;
@@ -483,7 +504,7 @@
     function push(itemId, emoji, label, sortAt) {
       if (!itemId || seen[itemId]) return;
       var item = byId[itemId];
-      if (item && isComplete(item)) return;   /* 끝난 일은 칩에 올리지 않는다 */
+      if (item && isArchived(item)) return;   /* 지난 일·끝난 일은 칩에 올리지 않는다 */
       seen[itemId] = true;
       out.push({
         itemId: itemId,
@@ -607,7 +628,8 @@
   }
 
   function countOf(section) {
-    return Array.isArray(section.items) ? section.items.length : 0;
+    /* 탭·섹션 제목의 숫자는 '오늘 기본 목록' 개수 — 지난·완료는 접힌 영역이 따로 센다 */
+    return splitItems(section).active.length;
   }
 
   function renderTabs() {
@@ -643,16 +665,19 @@
       'stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
 
-  function buildItem(section, item, idx) {
+  function buildItem(section, item, idx, opts) {
+    opts = opts || {};
+    var archived = !!opts.archived;
     var art = document.createElement('article');
-    art.className = 'item';
+    art.className = 'item' + (archived ? ' archived' : '');
     art.dataset.itemId = item.id;
     art.dataset.section = section.id;
     art.dataset.idx = idx == null ? '' : String(idx);
     art.dataset.sortAt = item.sortAt || '';
     art.dataset.toneDone = item.tone === 'done' ? '1' : '0';
+    art.dataset.archived = archived ? '1' : '0';
     art.dataset.done = isComplete(item) ? '1' : '0';
-    if (state.done.has(item.id)) art.classList.add('done');
+    if (isComplete(item)) art.classList.add('done');
     if (state.open.has(item.id)) art.classList.add('open');
 
     var head = document.createElement('div');
@@ -679,8 +704,12 @@
     toggle.setAttribute('aria-expanded', state.open.has(item.id) ? 'true' : 'false');
     toggle.setAttribute('aria-controls', 'body-' + item.id);
 
-    var badge = item.badge
-      ? '<span class="badge tone-' + esc(item.tone || 'wait') + '">' + esc(item.badge) + '</span>'
+    /* 지난 목록에서는 '오늘'처럼 지나 버린 배지를 '지남'으로 바꿔 준다 */
+    var badgeText = item.badge || '';
+    var badgeTone = item.tone || 'wait';
+    if (archived && isPast(item) && item.tone !== 'done') { badgeText = '지남'; badgeTone = 'wait'; }
+    var badge = badgeText
+      ? '<span class="badge tone-' + esc(badgeTone) + '">' + esc(badgeText) + '</span>'
       : '';
 
     toggle.innerHTML =
@@ -742,42 +771,145 @@
     return a;
   }
 
+  function sectionById(sectionId) {
+    var list = (state.data && state.data.sections) || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === sectionId) return list[i];
+    return null;
+  }
+  function findItem(section, id) {
+    if (!section) return null;
+    var items = section.items || [];
+    for (var i = 0; i < items.length; i++) if (items[i] && items[i].id === id) return items[i];
+    return null;
+  }
+
+  /* 섹션 아래에 접어 두는 '지난 일정 / 지난·완료 내역'
+     기본은 접힘, 검색 중에는 맞는 항목이 있으면 잠시 펼친다. */
+  function archiveLabel(section) {
+    if (section.archiveLabel) return section.archiveLabel;
+    return section.id === 'schedules' ? '지난 일정' : '지난·완료 내역';
+  }
+  function archiveEmoji(section) {
+    if (section.archiveEmoji) return section.archiveEmoji;
+    return section.id === 'schedules' ? '🕒' : '🗂️';
+  }
+  function syncArchive(wrap, open, count) {
+    if (!wrap) return;
+    var btn = wrap.querySelector('.archive-toggle');
+    var body = wrap.querySelector('.archive-body');
+    var cnt = wrap.querySelector('.archive-count');
+    if (cnt) cnt.textContent = String(count);
+    wrap.classList.toggle('open', !!open);
+    if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (body) body.hidden = !open;
+  }
+  function buildArchive(section, pastEntries) {
+    var wrap = document.createElement('div');
+    wrap.className = 'archive';
+    wrap.dataset.archive = section.id;
+    var bodyId = 'archive-body-' + section.id;
+
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'archive-toggle';
+    btn.setAttribute('aria-controls', bodyId);
+    btn.innerHTML =
+      '<span class="archive-emoji" aria-hidden="true">' + esc(archiveEmoji(section)) + '</span>' +
+      '<span class="archive-label">' + esc(archiveLabel(section)) + '</span>' +
+      '<span class="archive-count">' + pastEntries.length + '</span>' +
+      chevIcon();
+    btn.addEventListener('click', function () { toggleArchive(section.id); });
+
+    var body = document.createElement('div');
+    body.className = 'archive-body';
+    body.id = bodyId;
+    body.hidden = true;
+
+    var list = document.createElement('div');
+    list.className = 'list archive-list';
+    sortArchive(pastEntries).forEach(function (entry) {
+      list.appendChild(buildItem(section, entry.item, entry.idx, { archived: true }));
+    });
+    body.appendChild(list);
+    wrap.appendChild(btn);
+    wrap.appendChild(body);
+    syncArchive(wrap, state.archiveOpen.has(section.id), pastEntries.length);
+    return wrap;
+  }
+
+  function toggleArchive(sectionId) {
+    if (state.archiveOpen.has(sectionId)) state.archiveOpen.delete(sectionId);
+    else state.archiveOpen.add(sectionId);
+    saveArchiveOpen();
+    var wrap = sectionsEl.querySelector('[data-archive="' + sectionId + '"]');
+    syncArchive(wrap, state.archiveOpen.has(sectionId), wrap ? wrap.querySelectorAll('[data-item-id]').length : 0);
+    applyFilter();
+  }
+
+  function buildSection(section) {
+    var sec = document.createElement('section');
+    sec.className = 'section';
+    sec.dataset.section = section.id;
+    var split = splitItems(section);
+
+    var head = document.createElement('div');
+    head.className = 'section-head';
+    head.innerHTML =
+      '<span class="section-emoji" aria-hidden="true">' + esc(section.emoji || '•') + '</span>' +
+      '<span class="section-title-wrap">' +
+        '<span class="section-title">' + esc(section.title || '') +
+          '<span class="section-count">' + split.active.length + '</span></span>' +
+        (section.subtitle ? '<span class="section-sub">' + esc(section.subtitle) + '</span>' : '') +
+      '</span>';
+    sec.appendChild(head);
+
+    if (section.layout === 'tiles') {
+      var grid = document.createElement('div');
+      grid.className = 'tiles';
+      (section.items || []).forEach(function (item) { grid.appendChild(buildTile(section, item)); });
+      sec.appendChild(grid);
+    } else {
+      /* 기본 목록은 sortAt 이른 순서 (날짜 없는 상시 항목은 맨 뒤) */
+      var list = document.createElement('div');
+      list.className = 'list';
+      split.active.slice().sort(function (a, b) {
+        var ta = sortAtTime(a.item);
+        var tb = sortAtTime(b.item);
+        if (ta !== tb) return ta < tb ? -1 : 1;
+        return a.idx - b.idx;
+      }).forEach(function (entry) {
+        list.appendChild(buildItem(section, entry.item, entry.idx));
+      });
+      sec.appendChild(list);
+
+      /* 하루 지난 일·체크한 일은 아래로 접어 둔다 */
+      if (split.past.length) sec.appendChild(buildArchive(section, split.past));
+    }
+    return sec;
+  }
+
   function renderSections() {
     sectionsEl.innerHTML = '';
     state.data.sections.forEach(function (section) {
-      var sec = document.createElement('section');
-      sec.className = 'section';
-      sec.dataset.section = section.id;
-
-      var head = document.createElement('div');
-      head.className = 'section-head';
-      head.innerHTML =
-        '<span class="section-emoji" aria-hidden="true">' + esc(section.emoji || '•') + '</span>' +
-        '<span class="section-title-wrap">' +
-          '<span class="section-title">' + esc(section.title || '') +
-            '<span class="section-count">' + countOf(section) + '</span></span>' +
-          (section.subtitle ? '<span class="section-sub">' + esc(section.subtitle) + '</span>' : '') +
-        '</span>';
-      sec.appendChild(head);
-
-      if (section.layout === 'tiles') {
-        var grid = document.createElement('div');
-        grid.className = 'tiles';
-        (section.items || []).forEach(function (item) { grid.appendChild(buildTile(section, item)); });
-        sec.appendChild(grid);
-      } else {
-        /* 목록은 sortAt 이른 순서로 그리고(완료된 항목은 맨 아래), data.json에 적힌 순서는 따르지 않는다 */
-        var list = document.createElement('div');
-        list.className = 'list';
-        var orderOf = {};
-        (section.items || []).forEach(function (item, i) { orderOf[item.id] = i; });
-        sortForList(section.items).forEach(function (item) {
-          list.appendChild(buildItem(section, item, orderOf[item.id]));
-        });
-        sec.appendChild(list);
-      }
-      sectionsEl.appendChild(sec);
+      sectionsEl.appendChild(buildSection(section));
     });
+  }
+
+  /* 체크로 목록이 바뀌었을 때 그 섹션만 다시 그린다 (되돌아온 항목은 반짝) */
+  function rerenderSection(sectionId, flashId) {
+    var old = sectionsEl.querySelector('.section[data-section="' + sectionId + '"]');
+    var section = sectionById(sectionId);
+    if (!old || !section) return;
+    var next = buildSection(section);
+    old.parentNode.replaceChild(next, old);
+    if (flashId) {
+      var node = next.querySelector('[data-item-id="' + flashId + '"]');
+      if (node) {
+        node.classList.remove('flash');
+        void node.offsetWidth;
+        node.classList.add('flash');
+      }
+    }
   }
 
   function renderAll() {
@@ -790,22 +922,65 @@
   }
 
   /* ---------- state changes ---------- */
+  /* 체크/해제 — 끝난 일은 기본 목록에서 빠져 '지난·완료'로 들어가고,
+     지난·완료에서 체크를 풀면(지난 날짜가 아니면) 기본 목록으로 되돌아온다. */
+  function paintDone(art, check, item) {
+    var doneNow = isComplete(item);
+    art.classList.toggle('done', doneNow);
+    art.dataset.done = doneNow ? '1' : '0';
+    if (check) {
+      check.classList.toggle('on', doneNow);
+      check.setAttribute('aria-checked', doneNow ? 'true' : 'false');
+    }
+  }
+
   function toggleDone(id, art, check) {
-    if (state.done.has(id)) {
+    var wasDone = state.done.has(id);
+    if (wasDone) {
       state.done.delete(id);
-      art.classList.remove('done');
-      check.classList.remove('on');
-      check.setAttribute('aria-checked', 'false');
+      delete state.doneAt[id];
     } else {
       state.done.add(id);
-      art.classList.add('done');
-      check.classList.add('on');
-      check.setAttribute('aria-checked', 'true');
+      state.doneAt[id] = Date.now();
     }
-    art.dataset.done = state.done.has(id) || art.dataset.toneDone === '1' ? '1' : '0';
     saveDone();
-    reorderList(art.parentNode);
+    saveDoneAt();
+
+    var sectionId = art.dataset.section;
+    var section = sectionById(sectionId);
+    var item = findItem(section, id) || { id: id };
+    var staysArchived = isArchived(item);   /* 지난 날짜라 체크를 풀어도 지난 일인 경우 */
+    var inArchive = art.dataset.archived === '1';
+
+    if (staysArchived) {
+      if (inArchive) {
+        /* 지난 목록 안에서는 자리를 지키고 표시만 바꿔 준다 */
+        paintDone(art, check, item);
+      } else {
+        rerenderSection(sectionId);
+      }
+      renderChips();
+      renderTabs();
+      applyFilter();
+      return;
+    }
+
+    if (inArchive) {
+      /* 지난·완료에서 체크를 풀면 원래 자리로 돌아온다 (반짝) */
+      rerenderSection(sectionId, id);
+    } else if (!wasDone) {
+      /* 체크하면 접히며 '지난·완료'로 들어간다 */
+      if (check) check.classList.add('on');
+      art.classList.add('archiving');
+      window.setTimeout(function () {
+        rerenderSection(sectionId);
+        applyFilter();
+      }, 190);
+    }
+
     renderChips();   /* 완료한 항목의 칩은 바로 사라지고 다음 일정이 이어 붙는다 */
+    renderTabs();    /* 기본 목록 개수가 줄어든다 */
+    applyFilter();
   }
 
   function toggleOpen(id, art, toggle) {
@@ -851,6 +1026,18 @@
 
     var node = sectionsEl.querySelector('[data-item-id="' + itemId.replace(/"/g, '\\"') + '"]');
     if (!node) return;
+    /* 칩이 지난·완료 항목을 가리키면 그 영역을 먼저 펼친다 */
+    if (node.dataset.archived === '1') {
+      var wrap = node.closest('[data-archive]');
+      if (wrap) {
+        state.archiveOpen.add(wrap.dataset.archive);
+        saveArchiveOpen();
+        syncArchive(wrap, true, wrap.querySelectorAll('[data-item-id]').length);
+        var sec = wrap.closest('.section');
+        if (sec) sec.classList.remove('hidden');
+        node.classList.remove('hidden');
+      }
+    }
     if (node.classList.contains('item') && !node.classList.contains('open')) {
       var btn = node.querySelector('.head-toggle');
       toggleOpen(itemId, node, btn);
@@ -866,27 +1053,56 @@
     var shown = 0;
 
     Array.prototype.forEach.call(sectionsEl.querySelectorAll('.section'), function (sec) {
-      var visible = 0;
       var tabMatch = state.tab === 'all' || state.tab === sec.dataset.section;
+      var archiveEl = sec.querySelector('[data-archive]');
+      var archiveOpen = state.archiveOpen.has(sec.dataset.section);   /* 지난·완료 영역을 펼쳐 뒀는지 */
+      var visible = 0;       /* 기본 목록에 남는 항목 */
+      var pastVisible = 0;   /* 검색으로 드러난 지난·완료 항목 */
+
       Array.prototype.forEach.call(sec.querySelectorAll('[data-item-id]'), function (node) {
+        var isArch = node.dataset.archived === '1';
         var textMatch = !q || (node.dataset.hay || '').indexOf(q) !== -1;
-        var show = q ? textMatch : (tabMatch && textMatch);
+        /* 검색 중에는 탭을 넘어 지난·완료까지 보여 준다. 검색이 아니면 지난·완료는 펼쳤을 때만 */
+        var show = q ? textMatch : (isArch ? (archiveOpen && tabMatch) : tabMatch);
         node.classList.toggle('hidden', !show);
-        if (show) visible += 1;
+        if (show) {
+          if (isArch) pastVisible += 1;
+          else visible += 1;
+        }
       });
-      sec.classList.toggle('hidden', visible === 0);
-      shown += visible;
+
+      if (archiveEl) {
+        var searching = !!q && pastVisible > 0;
+        syncArchive(archiveEl, archiveOpen || searching, archiveEl.querySelectorAll('[data-item-id]').length);
+        /* 검색 중에 이 섹션의 지난 항목이 하나도 안 맞으면 토글줄은 숨긴다 */
+        archiveEl.classList.toggle('hidden', !!q && pastVisible === 0);
+      }
+
+      var showSection = q
+        ? (visible + pastVisible) > 0
+        : (tabMatch && (visible > 0 || (archiveEl && !archiveEl.classList.contains('hidden'))));
+      sec.classList.toggle('hidden', !showSection);
+      shown += visible + pastVisible;
     });
 
     if (emptyEl) emptyEl.hidden = shown !== 0;
     if (noteEl) {
       if (q) {
         noteEl.hidden = false;
-        noteEl.textContent = '전체에서 ' + shown + '건 찾았어요';
+        noteEl.textContent = '전체에서 ' + shown + '건 찾았어요' + (pastNote());
       } else {
         noteEl.hidden = true;
       }
     }
+  }
+
+  /* 검색 결과에 지난·완료 항목이 포함됐는지 짧게 안내한다 */
+  function pastNote() {
+    var n = 0;
+    Array.prototype.forEach.call(sectionsEl.querySelectorAll('[data-archive] [data-item-id]'), function (node) {
+      if (!node.classList.contains('hidden') && !node.closest('.section.hidden')) n += 1;
+    });
+    return n ? ' · 지난·완료 ' + n + '건 포함' : '';
   }
 
   /* ---------- boot ---------- */
@@ -928,25 +1144,37 @@
     });
     el('clearDoneBtn').addEventListener('click', function () {
       state.done.clear();
+      state.doneAt = {};
       saveDone();
-      Array.prototype.forEach.call(sectionsEl.querySelectorAll('.item.done'), function (art) {
-        art.classList.remove('done');
-        art.dataset.done = art.dataset.toneDone === '1' ? '1' : '0';
-        var c = art.querySelector('.check');
-        if (c) { c.classList.remove('on'); c.setAttribute('aria-checked', 'false'); }
-      });
-      Array.prototype.forEach.call(sectionsEl.querySelectorAll('.list'), reorderList);
-      renderChips();
+      saveDoneAt();
+      renderAll();   /* 지난·완료에서 체크한 항목도 제자리로 돌아온다 */
       showBanner('완료 표시를 모두 지웠어요.', false);
       window.setTimeout(hideBanner, 2600);
     });
 
     document.addEventListener('visibilitychange', function () {
       if (state.locked || !state.pass) return;
-      if (document.visibilityState === 'visible' && Date.now() - state.fetchedAt > REFRESH_MS) {
+      if (document.visibilityState !== 'visible') return;
+      rollOverIfNewDay();
+      if (Date.now() - state.fetchedAt > REFRESH_MS) {
         loadData(false);
       }
     });
+
+    /* 화면을 켜 둔 채 자정이 지나도 어제 일정이 알아서 접히도록 1분에 한 번 확인 */
+    window.setInterval(function () {
+      if (state.locked || !state.pass) return;
+      if (document.visibilityState !== 'visible') return;
+      rollOverIfNewDay();
+    }, 60 * 1000);
+  }
+
+  /* 날짜가 바뀌면 다시 그린다 — data.json을 고지지 않아도 클라이언트가 알아서 분리한다 */
+  function rollOverIfNewDay() {
+    var key = todayKey();
+    if (!key || key === state.dayKey) return;
+    state.dayKey = key;
+    renderAll();
   }
 
   function registerSW() {
@@ -966,6 +1194,9 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     state.done = loadDone();
+    state.doneAt = loadDoneAt();
+    state.archiveOpen = loadArchiveOpen();
+    state.dayKey = todayKey();
     bind();
     registerSW();
     dropLegacyPlaintext();   /* 예전 판이 남긴 평문 캐시 정리 */

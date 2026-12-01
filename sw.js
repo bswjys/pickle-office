@@ -3,8 +3,8 @@
  *  - 이미지·아이콘·manifest : 캐시 우선
  *  - 평문 data.json은 배포하지 않는다 (서버에는 data.enc.json만 있다)
  */
-const CACHE = 'pickle-office-v5';
-const VERSION = '5';
+const CACHE = 'pickle-office-v6';
+const VERSION = '6';
 const PRECACHE = [
   './',
   './index.html',

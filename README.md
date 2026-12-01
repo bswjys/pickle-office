@@ -85,10 +85,21 @@ git add data.enc.json && git commit -m "비서실: 12/1 점검 반영" && git pu
 - 칩 문구는 `quickChips.label`을 먼저 쓰고, 섹션 항목에서 자동으로 만든 칩은 `chipLabel` → `badge + ' ' + title` 순서로 짧게 잡습니다.
 - `sortAt`이 없는 칩은 시각이 있는 칩 뒤로 갑니다.
 
-### 끝난 일은 아래로
+### 끝난 일·지난 일은 접어 둔다 (`지난 일정` / `지난·완료 내역`)
 
-`tone: "done"`(이미 지나간 일)이거나 승우 님이 동그라미를 눌러 체크한 항목은 섹션 맨 아래로 내려갑니다.
-미완료끼리·완료끼리는 각각 `sortAt` 이른 순서를 지키고, 체크를 풀면 원래 자리로 돌아옵니다.
+`layout: "list"` 섹션은 아래 둘 중 하나에 걸린 항목을 기본 목록에서 빼서, 그 섹션 **맨 아래 접이식 영역**에 모아 둡니다(기본은 접힘).
+
+1. **날짜가 지난 항목** — `sortAt`의 날짜가 오늘(한국 시간 `YYYY-MM-DD`)보다 이전이면 지난 일. 날짜만 보고 판단하므로 오늘 08:00 일정은 오늘 하루는 그대로 남고, 내일이 되면 자동으로 접힙니다. 브라우저가 매번 오늘 날짜를 다시 계산하고, 화면을 켜 둔 채 자정이 지나도 1분마다 확인해 다시 그립니다 — `data.json`을 매일 고쳐 주지 않아도 됩니다.
+2. **끝난 항목** — `tone: "done"`이거나 승우 님이 동그라미를 눌러 체크한 항목.
+
+- 접힌 영역 이름은 `schedules`면 `🕒 지난 일정`, 그 밖은 `🗂️ 지난·완료 내역`이고, `section.archiveLabel`·`section.archiveEmoji`로 바꿀 수 있습니다.
+- 정렬은 **최신이 위, 과거가 밑으로**(`sortAt` 내림차순). `sortAt`이 없으면 체크한 시각(`pickle-office.doneat.v1`) 순서를 씁니다.
+- `sortAt`이 없는 상시 항목(공고 대기·감시·진행 중)은 미완료면 계속 기본 목록에 남습니다.
+- 기본 목록에서 체크하면 카드가 접히며 `지난·완료`로 들어가고, 그 안에서 체크를 풀면(지난 날짜가 아닐 때) 원래 자리로 돌아옵니다. 지난 날짜 항목은 체크를 풀어도 `지난 일정`에 남습니다.
+- 검색은 접힌 영역까지 찾고, 맞는 항목이 있으면 그 영역을 잠시 펼쳐 보여 줍니다(안내에 `지난·완료 N건 포함`).
+- 섹션 제목·탭의 숫자는 **기본 목록 개수**입니다.
+
+> **아침·밤 자동 최신화 때**: 지난 일정·끝난 일을 `data.json`에서 지우지 말고 `sortAt`과 함께 그대로 남겨 주세요. 화면이 알아서 접어 두고, 쌓인 기록은 `지난 일정`에서 언제든 볼 수 있습니다.
 
 ### 새로고침
 
@@ -106,7 +117,7 @@ git add data.enc.json && git commit -m "비서실: 12/1 점검 반영" && git pu
 | `data.enc.json` | 위 파일의 암호문 (**배포되는 유일한 데이터**) |
 | `encrypt_data.py` | `data.json` → `data.enc.json` (PBKDF2 300,000회 · AES-256-GCM) |
 | `.vault_key` | 비밀번호 한 줄 (로컬 전용, git 추적 제외) |
-| `manifest.json` · `sw.js` | PWA 설치·오프라인 캐시 (`pickle-office-v5`, 설치 즉시 `skipWaiting` + `clients.claim`) |
+| `manifest.json` · `sw.js` | PWA 설치·오프라인 캐시 (`pickle-office-v6`, 설치 즉시 `skipWaiting` + `clients.claim`) |
 | `assets/` | 히어로 일러스트(`hero.png`)와 앱 아이콘 |
 | `test_office.py` | Playwright 점검 (모바일 390×844 · 데스크톱) |
 | `test_live.py` | 배포된 GitHub Pages 점검 |
@@ -123,4 +134,4 @@ python3 test_live.py
 점검 스크립트는 비밀번호를 파일 안에 적지 않습니다. `PICKLE_OFFICE_PASS` 환경변수 → 같은 폴더의 `.vault_key` 순서로 읽으니까, 저장소에는 비밀번호가 올라가지 않아요. 옛 비밀번호를 막았는지까지 보려면 `PICKLE_OFFICE_OLD_PASS='옛비밀번호'`를 함께 넣어 실행하면 됩니다.
 
 완료 체크는 브라우저 `localStorage`(`pickle-office.done.v1`)에 기기별로 저장됩니다. 기기끼리 동기화하지 않아요.
-CSS·JS를 고칠 때는 `index.html`의 `?v=`와 `sw.js`의 `VERSION`·`CACHE`를 함께 올려 주세요(지금은 5).
+CSS·JS를 고칠 때는 `index.html`의 `?v=`와 `sw.js`의 `VERSION`·`CACHE`를 함께 올려 주세요(지금은 6).

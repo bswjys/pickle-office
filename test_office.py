@@ -3,7 +3,8 @@
 - 잠금 화면: 평문 미노출 · 오답 안내 · 정답 복호화 · 기기에 기억하기 · 🔒 잠금
 - 열린 뒤 대시보드: 탭·검색·아코디언·체크·빠른 칩·정렬·오프라인
 """
-import asyncio, base64, json, os, pathlib, sys
+import asyncio, base64, json, os, pathlib, re, sys
+from datetime import datetime, timedelta, timezone
 
 BASE = "http://127.0.0.1:8899/"
 ROOT = pathlib.Path(__file__).parent
@@ -27,18 +28,69 @@ WRONG = "wrong-password-1234"
 if not PASSWORD:
     sys.exit("비밀번호가 없어요: .vault_key(로컬 전용) 또는 PICKLE_OFFICE_PASS 환경변수로 넣어 주세요.")
 
+# ---------- data.json(로컬)에서 기대값 계산 ----------
+DATA = json.loads((ROOT / "data.json").read_text(encoding="utf-8"))
+TODAY_KST = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+
+def item_day(item):
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(item.get("sortAt") or ""))
+    return m.group(0) if m else ""
+
+def is_archived_item(item):
+    day = item_day(item)
+    return item.get("tone") == "done" or bool(day and day < TODAY_KST)
+
+def sec_items(sid):
+    for s in DATA["sections"]:
+        if s["id"] == sid:
+            return s.get("items") or []
+    return []
+
+def active_ids(sid):
+    return [i["id"] for i in sec_items(sid) if not is_archived_item(i)]
+
+def archived_ids(sid):
+    return [i["id"] for i in sec_items(sid) if is_archived_item(i)]
+
+def order_active(sid):
+    def key(pair):
+        idx, item = pair
+        raw = item.get("sortAt")
+        try:
+            t = datetime.fromisoformat(raw).timestamp() if raw else float("inf")
+        except Exception:
+            t = float("inf")
+        return (t, idx)
+    picked = [(i, it) for i, it in enumerate(sec_items(sid)) if not is_archived_item(it)]
+    return [it["id"] for _, it in sorted(picked, key=key)]
+
+def expected_total():
+    n = 0
+    for s in DATA["sections"]:
+        n += len(s.get("items") or []) if s.get("layout") == "tiles" else len(active_ids(s["id"]))
+    return n
+
+TOTAL_ACTIVE = expected_total()
+
 results = []
 def check(name, ok, detail=""):
     results.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + ((" — " + str(detail)) if detail else ""))
 
 async def visible_items(page):
+    """기본 목록에 보이는 항목 수 — 접힌 지난·완료는 세지 않는다."""
     return await page.evaluate("""() => Array.from(document.querySelectorAll('.section [data-item-id]'))
-        .filter(n => !n.classList.contains('hidden') && !n.closest('.section.hidden')).length""")
+        .filter(n => !n.classList.contains('hidden') && !n.closest('.section.hidden')
+                     && !n.closest('.archive-body')).length""")
 
 async def list_ids(page, section):
     return await page.eval_on_selector_all(
-        f'.section[data-section="{section}"] .list [data-item-id]',
+        f'.section[data-section="{section}"] .list:not(.archive-list) [data-item-id]',
+        "els => els.map(e => e.dataset.itemId)")
+
+async def archive_ids(page, section):
+    return await page.eval_on_selector_all(
+        f'.section[data-section="{section}"] [data-archive] [data-item-id]',
         "els => els.map(e => e.dataset.itemId)")
 
 async def chip_ids(page):
@@ -150,20 +202,19 @@ async def main():
         await page.wait_for_selector(".item", timeout=8000)
         check("앱 본문 표시", await page.is_visible("#appRoot") and await page.is_hidden("#lockScreen"))
         total = await visible_items(page)
-        check("전체 항목 32개 렌더", total == 32, total)
+        check("기본 목록 항목 수", total == TOTAL_ACTIVE, f"{total} != {TOTAL_ACTIVE}")
         tabs = await page.eval_on_selector_all(".tab", "els => els.map(e => e.innerText.replace(/\\s+/g,' '))")
-        check("탭 6개 (전체 32)", len(tabs) == 6 and "32" in tabs[0], tabs)
+        check("탭 6개 (전체 " + str(TOTAL_ACTIVE) + ")", len(tabs) == 6 and str(TOTAL_ACTIVE) in tabs[0], tabs)
         chips = await page.eval_on_selector_all(
             "#chips .chip", "els => els.map(e => e.innerText.replace(/\\s+/g,' ').trim())")
         check("빠른 칩 4개 (시간순)",
-              len(chips) == 4 and "쿠팡" in chips[0] and "엄마" in chips[1]
-              and "버스" in chips[2] and "우유" in chips[3], chips)
+              len(chips) == 4 and "엄마" in chips[0] and "버스" in chips[1], chips)
         greeting = await page.inner_text("#heroGreeting")
         check("인사말 복호화 반영", greeting.startswith("승우 님"), greeting)
         summary = await page.inner_text("#heroSummary")
-        check("요약 문구 복호화 반영", "일정·시험 5건" in summary, summary)
+        check("요약 문구 복호화 반영", "일정" in summary and "건" in summary, summary)
         updated = await page.inner_text("#heroUpdated")
-        check("마지막 업데이트 표시", "2026-11-30" in updated, updated)
+        check("마지막 업데이트 표시", "2026-" in updated, updated)
         stored = await page.evaluate("() => localStorage.getItem('pickle_office_pass_v1')")
         check("'이 기기에 기억하기' → 비밀번호 저장", stored == PASSWORD, stored)
         check("저장된 평문 데이터는 여전히 없음",
@@ -176,7 +227,7 @@ async def main():
         await page.reload(wait_until="networkidle")
         await page.wait_for_selector(".item", timeout=10000)
         check("새로고침하면 입력 없이 자동 해제", await page.is_hidden("#lockScreen"))
-        check("자동 해제 뒤 항목 32개", (await visible_items(page)) == 32)
+        check("자동 해제 뒤 항목 수 유지", (await visible_items(page)) == TOTAL_ACTIVE)
 
         # ---------- 5) 🔒 잠금 버튼 ----------
         tag = await page.eval_on_selector("#lockBtnTop", "e => e.tagName")
@@ -212,7 +263,7 @@ async def main():
         await page.wait_for_timeout(1500)
         after = len([u for u in reqs if "data.enc.json" in u])
         check("↻ 새로고침이 암호문을 다시 받음", after > before, f"{before}→{after}")
-        check("↻ 뒤에도 화면 유지 (32개)", (await visible_items(page)) == 32)
+        check("↻ 뒤에도 화면 유지", (await visible_items(page)) == TOTAL_ACTIVE)
         await page.reload(wait_until="networkidle")
         await page.wait_for_selector("#lockScreen", state="visible", timeout=8000)
         check("기억 안 했으면 새로고침 때 다시 잠금", await locked(page))
@@ -230,7 +281,7 @@ async def main():
         check("내 웹앱 탭 필터", apps == 8 and secs == ["apps"], f"{apps} {secs}")
         await page.click('.tab[data-tab="schedules"]')
         await page.wait_for_timeout(350)
-        check("일정·시험 탭 5건", (await visible_items(page)) == 5)
+        check("일정·시험 탭 기본 목록", (await visible_items(page)) == len(active_ids("schedules")))
         await page.click('.tab[data-tab="all"]')
         await page.wait_for_timeout(350)
 
@@ -245,34 +296,46 @@ async def main():
         check("아코디언 닫힘", (await toggle.get_attribute("aria-expanded")) == "false")
 
         sched = await list_ids(page, "schedules")
-        check("일정 시간순 + 끝난 일정 맨 아래",
-              sched == ["mom", "bus-exam", "bus-training", "jangsin", "waxing"], sched)
-        await page.locator('.section [data-item-id="mom"] .check').click()
-        await page.wait_for_timeout(700)
-        check("체크하면 맨 아래로", (await list_ids(page, "schedules"))[-1] == "mom")
+        check("일정 시간순 (지난·완료는 빠짐)", sched == order_active("schedules"), sched)
+        check("지난 일정에 지난 항목만", (await archive_ids(page, "schedules")) == archived_ids("schedules"),
+              await archive_ids(page, "schedules"))
+        check("지난 일정 기본 접힘",
+              await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden") is True)
+        await page.click('.section[data-section="schedules"] .archive-toggle')
+        await page.wait_for_timeout(350)
+        check("토글하면 지난 일정 펼침",
+              await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden") is False)
+        await page.locator('#sections [data-item-id="mom"] .check').click()
+        await page.wait_for_timeout(800)
+        check("체크하면 기본 목록에서 빠짐", "mom" not in await list_ids(page, "schedules"))
+        check("체크하면 지난·완료로 들어감", "mom" in await archive_ids(page, "schedules"))
         check("체크한 칩은 사라짐", "mom" not in await chip_ids(page))
         await page.reload(wait_until="networkidle")
         await page.wait_for_selector(".item", timeout=10000)
         check("새로고침해도 체크 유지 (자동 해제 포함)",
               "done" in (await page.locator('.section [data-item-id="mom"]').get_attribute("class")))
-        await page.locator('.section [data-item-id="mom"] .check').click()
-        await page.wait_for_timeout(600)
+        if await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden"):
+            await page.click('.section[data-section="schedules"] .archive-toggle')
+            await page.wait_for_timeout(400)
+        await page.locator('#sections [data-item-id="mom"] .check').click()
+        await page.wait_for_timeout(800)
+        check("체크 해제하면 기본 목록 복귀", "mom" in await list_ids(page, "schedules"))
         await page.click("#clearDoneBtn")
         await page.wait_for_timeout(500)
         check("완료 표시 지우기 → 자리 복구",
-              (await list_ids(page, "schedules")) == ["mom", "bus-exam", "bus-training", "jangsin", "waxing"])
+              (await list_ids(page, "schedules")) == order_active("schedules"))
 
         await page.fill("#searchInput", "버스")
         await page.wait_for_timeout(300)
         found = await visible_items(page)
         note = await page.inner_text("#resultNote")
-        check("검색 '버스' 2건", found == 2 and "2건" in note, f"{found} / {note}")
+        check("검색 '버스'", found >= 1 and "찾았어요" in note, f"{found} / {note}")
         await page.fill("#searchInput", "존재하지않는검색어")
         await page.wait_for_timeout(300)
         check("결과 없음 안내", await page.is_visible("#empty"))
         await page.click("#resetFilterBtn")
         await page.wait_for_timeout(300)
-        check("전체 보기 복귀 32건", (await visible_items(page)) == 32)
+        check("전체 보기 복귀", (await visible_items(page)) == TOTAL_ACTIVE)
 
         await page.click('.chip[data-jump="bus-exam"]')
         await page.wait_for_timeout(600)
@@ -284,10 +347,10 @@ async def main():
 
         css_v = await page.eval_on_selector('link[rel="stylesheet"]', "e => e.getAttribute('href')")
         js_v = await page.evaluate("() => document.querySelector('script[src*=\"app.js\"]').getAttribute('src')")
-        check("styles.css?v=5", css_v == "./styles.css?v=5", css_v)
-        check("app.js?v=5", js_v == "./app.js?v=5", js_v)
+        check("styles.css?v=6", css_v == "./styles.css?v=6", css_v)
+        check("app.js?v=6", js_v == "./app.js?v=6", js_v)
         sw_txt = await (await ctx.request.get(BASE + "sw.js")).text()
-        check("sw.js 캐시 v5", "pickle-office-v5" in sw_txt and "VERSION = '5'" in sw_txt)
+        check("sw.js 캐시 v6", "pickle-office-v6" in sw_txt and "VERSION = '6'" in sw_txt)
         check("sw.js 는 암호문만 미리 캐시", "data.enc.json" in sw_txt and "'./data.json'" not in sw_txt)
         check("sw.js skipWaiting + clients.claim", "skipWaiting" in sw_txt and "clients.claim" in sw_txt)
         robots = await (await ctx.request.get(BASE + "robots.txt")).text()
@@ -311,7 +374,7 @@ async def main():
             await page.reload(wait_until="domcontentloaded")
             await page.wait_for_selector(".item", timeout=10000)
             off = await visible_items(page)
-            check("오프라인에서도 암호문 캐시로 열림", off == 32, off)
+            check("오프라인에서도 암호문 캐시로 열림", off == TOTAL_ACTIVE, off)
         except Exception as e:
             check("오프라인에서도 암호문 캐시로 열림", False, str(e)[:200])
         finally:

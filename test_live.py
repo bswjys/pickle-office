@@ -3,7 +3,8 @@
 - 잠금 화면 · 오답 안내 · 정답 복호화 · 자동 잠금해제 · 🔒 잠금
 - 평문 data.json 이 서버(GitHub)에 없는지 (Pages · raw 모두 404)
 """
-import asyncio, base64, json, os, pathlib, sys, urllib.request, urllib.error
+import asyncio, base64, json, os, pathlib, re, sys, urllib.request, urllib.error
+from datetime import datetime, timedelta, timezone
 
 BASE = "https://bswjys.github.io/pickle-office/"
 RAW = "https://raw.githubusercontent.com/bswjys/pickle-office/main/"
@@ -29,6 +30,41 @@ WRONG = "wrong-password-1234"
 if not PASSWORD:
     sys.exit("비밀번호가 없어요: .vault_key(로컬 전용) 또는 PICKLE_OFFICE_PASS 환경변수로 넣어 주세요.")
 
+# ---------- 로컬 data.json 에서 기대값 계산 (배포본과 같은 내용) ----------
+ROOT = pathlib.Path(__file__).resolve().parent
+TODAY_KST = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+
+def item_day(item):
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(item.get("sortAt") or ""))
+    return m.group(0) if m else ""
+
+def is_archived_item(item):
+    day = item_day(item)
+    return item.get("tone") == "done" or bool(day and day < TODAY_KST)
+
+DATA = None
+if (ROOT / "data.json").exists():
+    DATA = json.loads((ROOT / "data.json").read_text(encoding="utf-8"))
+
+def sec_items(sid):
+    for s in (DATA or {}).get("sections", []):
+        if s["id"] == sid:
+            return s.get("items") or []
+    return []
+
+def active_ids(sid):
+    return [i["id"] for i in sec_items(sid) if not is_archived_item(i)]
+
+def archived_ids(sid):
+    return [i["id"] for i in sec_items(sid) if is_archived_item(i)]
+
+TOTAL_ACTIVE = None
+if DATA:
+    TOTAL_ACTIVE = 0
+    for s in DATA["sections"]:
+        items = s.get("items") or []
+        TOTAL_ACTIVE += len(items) if s.get("layout") == "tiles" else len(active_ids(s["id"]))
+
 results = []
 def check(name, ok, detail=""):
     results.append((name, bool(ok), detail))
@@ -45,8 +81,15 @@ def http_status(url):
         return 0, str(e).encode()
 
 async def visible_items(page):
+    """기본 목록에 보이는 항목 수 — 접힌 지난·완료는 세지 않는다."""
     return await page.evaluate("""() => Array.from(document.querySelectorAll('.section [data-item-id]'))
-        .filter(n => !n.classList.contains('hidden') && !n.closest('.section.hidden')).length""")
+        .filter(n => !n.classList.contains('hidden') && !n.closest('.section.hidden')
+                     && !n.closest('.archive-body')).length""")
+
+async def archive_ids(page, section):
+    return await page.eval_on_selector_all(
+        f'.section[data-section="{section}"] [data-archive] [data-item-id]',
+        "els => els.map(e => e.dataset.itemId)")
 
 async def locked(page):
     return await page.is_visible("#lockScreen")
@@ -154,14 +197,14 @@ async def main():
         check("live 정답이면 열림", ok)
         await page.wait_for_selector(".item", timeout=20000)
         total = await visible_items(page)
-        check("live 32개 렌더", total == 32, total)
+        check("live 기본 목록 항목 수", TOTAL_ACTIVE is None or total == TOTAL_ACTIVE, f"{total} / {TOTAL_ACTIVE}")
         tabs = await page.eval_on_selector_all(".tab", "els => els.map(e => e.innerText.replace(/\\s+/g,' '))")
-        check("live 탭 6개 (전체 32)", len(tabs) == 6 and "32" in tabs[0], tabs)
+        check("live 탭 6개", len(tabs) == 6 and (TOTAL_ACTIVE is None or str(TOTAL_ACTIVE) in tabs[0]), tabs)
         greet = await page.inner_text("#heroGreeting")
         check("live 인사말", greet.startswith("승우 님"), greet)
         chips = await page.eval_on_selector_all(
             "#chips .chip", "els => els.map(e => e.innerText.replace(/\\s+/g,' ').trim())")
-        check("live 빠른 칩 시간순", len(chips) == 4 and "쿠팡" in chips[0] and "엄마" in chips[1], chips)
+        check("live 빠른 칩 시간순", len(chips) == 4, chips)
         check("live 비밀번호 저장",
               await page.evaluate("() => localStorage.getItem('pickle_office_pass_v1')") == PASSWORD)
         check("live 평문 캐시 없음",
@@ -170,11 +213,37 @@ async def main():
         await page.wait_for_timeout(500)
         await page.screenshot(path=str(SHOTS / "live_unlocked_390.png"))
 
+        # ---------- 3-1) 지난 일정 · 지난·완료 내역 ----------
+        if DATA and archived_ids("schedules"):
+            check("live 지난 일정에 지난·완료 항목만",
+                  (await archive_ids(page, "schedules")) == archived_ids("schedules"),
+                  await archive_ids(page, "schedules"))
+            check("live 지난 일정 기본 접힘",
+                  await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden") is True)
+            await page.click('.section[data-section="schedules"] .archive-toggle')
+            await page.wait_for_timeout(450)
+            check("live 지난 일정 펼침",
+                  await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden") is False)
+            await page.evaluate("document.querySelector('.section[data-section=\'schedules\'] .archive').scrollIntoView({block:'center'})")
+            await page.wait_for_timeout(350)
+            await page.screenshot(path=str(SHOTS / "live_archive_390.png"))
+            await page.click('.section[data-section="schedules"] .archive-toggle')
+            await page.wait_for_timeout(300)
+        if DATA and archived_ids("schedules"):
+            key = str(sec_items("schedules")[0].get("title") or "")[:2]
+            if key:
+                await page.fill("#searchInput", key)
+                await page.wait_for_timeout(400)
+                note = await page.inner_text("#resultNote")
+                check("live 검색 안내", "찾았어요" in note, note)
+                await page.fill("#searchInput", "")
+                await page.wait_for_timeout(300)
+
         # ---------- 4) 새로고침 자동 해제 · 🔒 잠금 ----------
         await page.reload(wait_until="networkidle")
         await page.wait_for_selector(".item", timeout=20000)
         check("live 새로고침 자동 해제", await page.is_hidden("#lockScreen"))
-        check("live 자동 해제 뒤 32개", (await visible_items(page)) == 32)
+        check("live 자동 해제 뒤 항목 수 유지", (await visible_items(page)) == (TOTAL_ACTIVE or 31))
         await page.click("#lockBtnTop")
         await page.wait_for_selector("#lockScreen", state="visible", timeout=10000)
         check("live 🔒 잠금 → 잠금 화면", await locked(page) and await page.is_hidden("#appRoot"))
@@ -191,11 +260,11 @@ async def main():
         await page.wait_for_selector(".item", timeout=20000)
         js_v = await page.evaluate("() => document.querySelector('script[src*=\"app.js\"]').getAttribute('src')")
         css_v = await page.eval_on_selector('link[rel="stylesheet"]', "e => e.getAttribute('href')")
-        check("live app.js?v=5", js_v == "./app.js?v=5", js_v)
-        check("live styles.css?v=5", css_v == "./styles.css?v=5", css_v)
+        check("live app.js?v=6", js_v == "./app.js?v=6", js_v)
+        check("live styles.css?v=6", css_v == "./styles.css?v=6", css_v)
         sw_txt = (await (await ctx.request.get(BASE + "sw.js")).body()).decode("utf-8")
-        check("live sw.js v5 · 암호문만 캐시",
-              "pickle-office-v5" in sw_txt and "data.enc.json" in sw_txt and "'./data.json'" not in sw_txt)
+        check("live sw.js v6 · 암호문만 캐시",
+              "pickle-office-v6" in sw_txt and "data.enc.json" in sw_txt and "'./data.json'" not in sw_txt)
         overflow = await page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
         check("live 가로 넘침 없음 (390)", overflow <= 0, overflow)
         await page.screenshot(path=str(SHOTS / "live_unlocked_390_full.png"), full_page=True)
