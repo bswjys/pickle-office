@@ -55,6 +55,10 @@ def sec_items(sid):
 def active_ids(sid):
     return [i["id"] for i in sec_items(sid) if not is_archived_item(i)]
 
+def archived_desc(sid):
+    picked = [it for it in sec_items(sid) if is_archived_item(it)]
+    return [it["id"] for it in sorted(picked, key=lambda it: str(it.get("sortAt") or ""), reverse=True)]
+
 def archived_ids(sid):
     return [i["id"] for i in sec_items(sid) if is_archived_item(i)]
 
@@ -215,8 +219,8 @@ async def main():
 
         # ---------- 3-1) 지난 일정 · 지난·완료 내역 ----------
         if DATA and archived_ids("schedules"):
-            check("live 지난 일정에 지난·완료 항목만",
-                  (await archive_ids(page, "schedules")) == archived_ids("schedules"),
+            check("live 지난 일정 = 지난·완료 항목만(최근 순)",
+                  (await archive_ids(page, "schedules")) == archived_desc("schedules"),
                   await archive_ids(page, "schedules"))
             check("live 지난 일정 기본 접힘",
                   await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden") is True)
