@@ -72,6 +72,35 @@ def expected_total():
 
 TOTAL_ACTIVE = expected_total()
 
+def expected_chips(limit=4):
+    """앱과 같은 규칙: quickChips 먼저, 이어서 sortAt 있는 항목, 시간순 상위 limit개."""
+    by_id = {}
+    for s in DATA["sections"]:
+        for it in s.get("items") or []:
+            by_id.setdefault(it["id"], it)
+    out, seen = [], set()
+    def push(item_id, sort_at=None):
+        if not item_id or item_id in seen:
+            return
+        item = by_id.get(item_id)
+        if item and is_archived_item(item):
+            return
+        seen.add(item_id)
+        out.append((sort_at or (item or {}).get("sortAt") or "", item_id))
+    for chip in DATA.get("quickChips") or []:
+        if chip and chip.get("itemId"):
+            push(chip["itemId"], chip.get("sortAt"))
+    for s in DATA["sections"]:
+        if s.get("layout") == "tiles":
+            continue
+        for it in s.get("items") or []:
+            if it.get("sortAt"):
+                push(it["id"])
+    out.sort(key=lambda t: t[0])
+    return [i for _, i in out[:limit]]
+
+SCHED_FIRST = order_active("schedules")[0]
+
 results = []
 def check(name, ok, detail=""):
     results.append((name, bool(ok), detail))
@@ -207,12 +236,12 @@ async def main():
         check("탭 6개 (전체 " + str(TOTAL_ACTIVE) + ")", len(tabs) == 6 and str(TOTAL_ACTIVE) in tabs[0], tabs)
         chips = await page.eval_on_selector_all(
             "#chips .chip", "els => els.map(e => e.innerText.replace(/\\s+/g,' ').trim())")
-        check("빠른 칩 4개 (시간순)",
-              len(chips) == 4 and "엄마" in chips[0] and "버스" in chips[1], chips)
+        check("빠른 칩 시간순 · 지난 일 제외",
+              (await chip_ids(page)) == expected_chips(), (await chip_ids(page), expected_chips()))
         greeting = await page.inner_text("#heroGreeting")
         check("인사말 복호화 반영", greeting.startswith("승우 님"), greeting)
         summary = await page.inner_text("#heroSummary")
-        check("요약 문구 복호화 반영", "일정" in summary and "건" in summary, summary)
+        check("요약 문구 복호화 반영", summary.strip() == DATA["meta"]["summary"].strip(), summary)
         updated = await page.inner_text("#heroUpdated")
         check("마지막 업데이트 표시", "2026-" in updated, updated)
         stored = await page.evaluate("() => localStorage.getItem('pickle_office_pass_v1')")
@@ -278,14 +307,14 @@ async def main():
         await page.wait_for_timeout(350)
         apps = await visible_items(page)
         secs = await page.eval_on_selector_all(".section:not(.hidden)", "els => els.map(e => e.dataset.section)")
-        check("내 웹앱 탭 필터", apps == 8 and secs == ["apps"], f"{apps} {secs}")
+        check("내 웹앱 탭 필터", apps == len(sec_items("apps")) and secs == ["apps"], f"{apps} {secs}")
         await page.click('.tab[data-tab="schedules"]')
         await page.wait_for_timeout(350)
         check("일정·시험 탭 기본 목록", (await visible_items(page)) == len(active_ids("schedules")))
         await page.click('.tab[data-tab="all"]')
         await page.wait_for_timeout(350)
 
-        item = page.locator('.section [data-item-id="bus-exam"]')
+        item = page.locator(f'.section [data-item-id="{SCHED_FIRST}"]')
         toggle = item.locator(".head-toggle")
         await toggle.click()
         await page.wait_for_timeout(400)
@@ -297,7 +326,10 @@ async def main():
 
         sched = await list_ids(page, "schedules")
         check("일정 시간순 (지난·완료는 빠짐)", sched == order_active("schedules"), sched)
-        check("지난 일정에 지난 항목만", (await archive_ids(page, "schedules")) == archived_ids("schedules"),
+        def archived_desc(sid):
+            picked = [it for it in sec_items(sid) if is_archived_item(it)]
+            return [it["id"] for it in sorted(picked, key=lambda it: str(it.get("sortAt") or ""), reverse=True)]
+        check("지난 일정 = 지난 항목만(최근 순)", (await archive_ids(page, "schedules")) == archived_desc("schedules"),
               await archive_ids(page, "schedules"))
         check("지난 일정 기본 접힘",
               await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden") is True)
@@ -305,21 +337,22 @@ async def main():
         await page.wait_for_timeout(350)
         check("토글하면 지난 일정 펼침",
               await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden") is False)
-        await page.locator('#sections [data-item-id="mom"] .check').click()
+        check_item = SCHED_FIRST
+        await page.locator(f'#sections [data-item-id="{check_item}"] .check').click()
         await page.wait_for_timeout(800)
-        check("체크하면 기본 목록에서 빠짐", "mom" not in await list_ids(page, "schedules"))
-        check("체크하면 지난·완료로 들어감", "mom" in await archive_ids(page, "schedules"))
-        check("체크한 칩은 사라짐", "mom" not in await chip_ids(page))
+        check("체크하면 기본 목록에서 빠짐", check_item not in await list_ids(page, "schedules"))
+        check("체크하면 지난·완료로 들어감", check_item in await archive_ids(page, "schedules"))
+        check("체크한 칩은 사라짐", check_item not in await chip_ids(page))
         await page.reload(wait_until="networkidle")
         await page.wait_for_selector(".item", timeout=10000)
         check("새로고침해도 체크 유지 (자동 해제 포함)",
-              "done" in (await page.locator('.section [data-item-id="mom"]').get_attribute("class")))
+              "done" in (await page.locator(f'.section [data-item-id="{check_item}"]').get_attribute("class")))
         if await page.eval_on_selector('.section[data-section="schedules"] .archive-body', "e => e.hidden"):
             await page.click('.section[data-section="schedules"] .archive-toggle')
             await page.wait_for_timeout(400)
-        await page.locator('#sections [data-item-id="mom"] .check').click()
+        await page.locator(f'#sections [data-item-id="{check_item}"] .check').click()
         await page.wait_for_timeout(800)
-        check("체크 해제하면 기본 목록 복귀", "mom" in await list_ids(page, "schedules"))
+        check("체크 해제하면 기본 목록 복귀", check_item in await list_ids(page, "schedules"))
         await page.click("#clearDoneBtn")
         await page.wait_for_timeout(500)
         check("완료 표시 지우기 → 자리 복구",
@@ -337,10 +370,11 @@ async def main():
         await page.wait_for_timeout(300)
         check("전체 보기 복귀", (await visible_items(page)) == TOTAL_ACTIVE)
 
-        await page.click('.chip[data-jump="bus-exam"]')
+        first_chip = (await chip_ids(page))[0]
+        await page.click(f'.chip[data-jump="{first_chip}"]')
         await page.wait_for_timeout(600)
         check("빠른 칩이 카드를 펼침",
-              "open" in (await page.locator('.section [data-item-id="bus-exam"]').get_attribute("class")))
+              "open" in (await page.locator(f'.section [data-item-id="{first_chip}"]').get_attribute("class")))
 
         foot = (await page.inner_text("#footLine")).strip()
         check("푸터 문구 유지", foot == "매일 밤 피클이 일정·할 일을 자동으로 최신화해 둬요.", foot)
